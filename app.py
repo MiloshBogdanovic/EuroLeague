@@ -34,10 +34,14 @@ from euro_admiralbet import (
     playwright_ready,
 )
 from euro_1x2online import (
-    BOOK_SLUG as BOOK_1X2ONLINE,
     fetch_player_points as fetch_1x2online_points,
     load_1x2online_lines,
     playwright_ready as onex2_playwright_ready,
+)
+from euro_betathome import (
+    fetch_player_points as fetch_betathome_points,
+    load_betathome_lines,
+    playwright_ready as betathome_playwright_ready,
 )
 from euro_market_compare import (
     BOOK_ADMIRAL,
@@ -1114,7 +1118,7 @@ def _render_market_gaps_tab() -> None:
     st.caption(
         "Pick a **primary** bookmaker, then compare its Points Over/Under to every "
         "other selected book on the **same line** or within your **close-line ±** "
-        "tolerance. Local scrapes: `admiralbet` · `1x2online` (Poeni igraca)."
+        "tolerance. Local scrapes: `admiralbet` · `1x2online` · `betathome`."
     )
     with st.expander("How gaps work", expanded=False):
         st.markdown(
@@ -1161,7 +1165,7 @@ def _render_market_gaps_tab() -> None:
             default=default_others,
             format_func=_fmt_market_book,
             key="market_cut_compare_books",
-            help="OddsPapi books + local scrapes (AdmiralBet, 1x2online).",
+            help="OddsPapi books + local scrapes (AdmiralBet, 1x2online, Bet-at-home).",
         )
     with c3:
         close_tol = st.slider(
@@ -1298,7 +1302,8 @@ def _render_market_gaps_tab() -> None:
         f"far **{summ.get('far_nearest', 0)}** · "
         f"OddsPapi `{cmp_payload.get('oddspapi_fetched_at') or '—'}` · "
         f"Admiral `{cmp_payload.get('admiral_fetched_at') or '—'}` · "
-        f"1x2 `{cmp_payload.get('1x2online_fetched_at') or '—'}`"
+        f"1x2 `{cmp_payload.get('1x2online_fetched_at') or '—'}` · "
+        f"BAH `{cmp_payload.get('betathome_fetched_at') or '—'}`"
     )
 
     if (
@@ -1775,8 +1780,14 @@ def main() -> None:
                 f"1x2online rows={x2_meta.get('summary', {}).get('row_count', 0)} · "
                 f"fetched={x2_meta.get('fetched_at') or '—'}"
             )
+            bah_meta = load_betathome_lines()
+            st.caption(
+                f"Bet-at-home rows={bah_meta.get('summary', {}).get('row_count', 0)} · "
+                f"fetched={bah_meta.get('fetched_at') or '—'}"
+            )
             scrape_ok, scrape_reason = playwright_ready()
             x2_ok, x2_reason = onex2_playwright_ready()
+            bah_ok, bah_reason = betathome_playwright_ready()
             if is_streamlit_cloud() or not scrape_ok:
                 st.caption(scrape_reason or "Scrapes are local-only.")
             else:
@@ -1822,6 +1833,33 @@ def main() -> None:
                             st.error(f"1x2online refresh failed: {exc}")
                 elif not x2_ok:
                     st.caption(x2_reason)
+                if bah_ok and st.button(
+                    "Refresh Bet-at-home (Players)",
+                    key="market_cut_refresh_betathome",
+                    help="sports2 Euroleague → each event Players tab (PTS/AST/REB O/U).",
+                ):
+                    with st.spinner("Scraping Bet-at-home Players markets…"):
+                        try:
+                            result = fetch_betathome_points(wait_ms=12000)
+                            if result.get("error"):
+                                st.warning(result["error"])
+                                ui_log(f"Bet-at-home refresh: {result}", "error")
+                            else:
+                                st.success(
+                                    f"Bet-at-home saved "
+                                    f"{result.get('summary', {}).get('row_count', 0)} lines "
+                                    f"({result.get('summary', {}).get('points', 0)} Points)."
+                                )
+                                ui_log(f"Bet-at-home refresh: {result.get('summary')}")
+                                st.rerun()
+                        except Exception as exc:  # noqa: BLE001
+                            ui_log(
+                                f"Bet-at-home refresh failed: {exc}\n{traceback.format_exc()}",
+                                "error",
+                            )
+                            st.error(f"Bet-at-home refresh failed: {exc}")
+                elif not bah_ok:
+                    st.caption(bah_reason)
             _sidebar_oddspapi_refresh(
                 button_key="market_cut_refresh_oddspapi",
                 show_book_picker=True,

@@ -48,6 +48,8 @@ data/market_value_compare.json
 # Local scrape scratch only (Cloud uses committed *lines.json / points_board.json)
 data/1x2online_capture.json
 data/admiralbet_capture.json
+data/betathome_capture.json
+data/_bah_probe/
 
 # OddsPapi quota caches / per-book dumps (local only)
 data/oddspapi_bookmakers.json
@@ -65,4 +67,5 @@ data/oddspapi_superbet*.json
 # data/oddspapi_points_board.json
 # data/admiralbet_lines.json
 # data/1x2online_lines.json
+# data/betathome_lines.json
 # data/bet365_points_board.json  (legacy screenshot fallback)

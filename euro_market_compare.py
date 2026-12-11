@@ -19,6 +19,8 @@ from typing import Any
 from euro_admiralbet import load_admiralbet_lines
 from euro_1x2online import BOOK_SLUG as BOOK_1X2ONLINE
 from euro_1x2online import load_1x2online_lines
+from euro_betathome import BOOK_SLUG as BOOK_BETATHOME
+from euro_betathome import load_betathome_lines
 from euro_oddspapi import BOARD_PATH as ODDSPAPI_BOARD_PATH
 from euro_oddspapi import BOOK_1XBET, BOOK_BET365, board_books, load_oddspapi_board
 from euro_utils import DATA_DIR
@@ -28,7 +30,7 @@ COMPARE_PATH = DATA_DIR / "market_value_compare.json"
 
 BOOK_ADMIRAL = "admiralbet"
 # Local scrape books (not OddsPapi) — same Points O/U shape for Market cut.
-SCRAPE_BOOKS = (BOOK_ADMIRAL, BOOK_1X2ONLINE)
+SCRAPE_BOOKS = (BOOK_ADMIRAL, BOOK_1X2ONLINE, BOOK_BETATHOME)
 
 DEFAULT_B365_MARGIN = 0.10  # synth Under overround when primary has Over only
 DEFAULT_CLOSE_LINE_TOL = 1.0
@@ -429,6 +431,8 @@ def _load_scrape_payload(book: str) -> dict[str, Any]:
         return load_admiralbet_lines()
     if book == BOOK_1X2ONLINE:
         return load_1x2online_lines()
+    if book == BOOK_BETATHOME:
+        return load_betathome_lines()
     return {"lines": [], "fetched_at": None}
 
 
@@ -751,6 +755,7 @@ def build_comparison(
     }
     adm_meta = load_admiralbet_lines() if BOOK_ADMIRAL in scrape_needed else {}
     x2_meta = load_1x2online_lines() if BOOK_1X2ONLINE in scrape_needed else {}
+    bah_meta = load_betathome_lines() if BOOK_BETATHOME in scrape_needed else {}
 
     rows: list[dict[str, Any]] = []
     games = board.get("games") or []
@@ -994,6 +999,7 @@ def build_comparison(
         "board_path": str(board_path) if board_path else None,
         "admiral_fetched_at": adm_meta.get("fetched_at"),
         "1x2online_fetched_at": x2_meta.get("fetched_at"),
+        "betathome_fetched_at": bah_meta.get("fetched_at"),
         "oddspapi_fetched_at": board.get("fetched_at") if board.get("source") == "oddspapi" else None,
         "b365_margin_assumed": margin,
         "close_line_tol": close_tol,
@@ -1088,6 +1094,9 @@ def comparison_cache_is_fresh(
         return False
     x2 = load_1x2online_lines()
     if (payload.get("1x2online_fetched_at") or None) != (x2.get("fetched_at") or None):
+        return False
+    bah = load_betathome_lines()
+    if (payload.get("betathome_fetched_at") or None) != (bah.get("fetched_at") or None):
         return False
     board = load_props_board()
     if (payload.get("oddspapi_fetched_at") or None) != (

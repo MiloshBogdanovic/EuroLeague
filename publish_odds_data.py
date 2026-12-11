@@ -2,7 +2,7 @@
 Publish local odds snapshots for Streamlit Cloud.
 
 Local machine only:
-  1) Refresh OddsPapi / AdmiralBet / 1x2online → writes data/*.json
+  1) Refresh OddsPapi / AdmiralBet / 1x2online / Bet-at-home → writes data/*.json
   2) Run this script to stage the Cloud-readable snapshots
   3) Commit + push (Cloud never calls RapidAPI or Playwright)
 
@@ -15,6 +15,7 @@ Cloud reads:
   data/oddspapi_points_board.json
   data/admiralbet_lines.json
   data/1x2online_lines.json
+  data/betathome_lines.json
   data/bet365_points_board.json   (optional legacy fallback)
 """
 
@@ -35,6 +36,7 @@ CLOUD_SNAPSHOTS = (
     DATA / "oddspapi_points_board.json",
     DATA / "admiralbet_lines.json",
     DATA / "1x2online_lines.json",
+    DATA / "betathome_lines.json",
     DATA / "bet365_points_board.json",
 )
 
@@ -84,6 +86,7 @@ def print_status() -> None:
         "oddspapi_bet365.json",
         "1x2online_capture.json",
         "admiralbet_capture.json",
+        "betathome_capture.json",
         "market_value_compare.json",
     ):
         p = DATA / name
@@ -116,6 +119,11 @@ def run_refresh() -> int:
     if r3.returncode != 0:
         print("1x2online refresh failed.")
 
+    print("Refreshing Bet-at-home scrape (Players)…")
+    r4 = subprocess.run([sys.executable, "euro_betathome.py"], cwd=ROOT)
+    if r4.returncode != 0:
+        print("Bet-at-home refresh failed.")
+
     return 0 if (r1.returncode == 0 or (DATA / "oddspapi_points_board.json").exists()) else 1
 
 
@@ -138,7 +146,7 @@ def main() -> int:
     parser.add_argument(
         "--refresh",
         action="store_true",
-        help="Locally refresh OddsPapi + AdmiralBet + 1x2online before staging",
+        help="Locally refresh OddsPapi + AdmiralBet + 1x2online + Bet-at-home before staging",
     )
     parser.add_argument(
         "--status",

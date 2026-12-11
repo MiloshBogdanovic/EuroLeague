@@ -62,6 +62,7 @@ BOOK_CATALOG: dict[str, dict[str, str]] = {
     BOOK_STAKE: {"label": "Stake", "note": "Milestones + O/U · Under"},
     "admiralbet": {"label": "AdmiralBet", "note": "Local scrape · Over + Under"},
     "1x2online": {"label": "1x2online", "note": "Local scrape · Poeni igraca O/U"},
+    "betathome": {"label": "Bet-at-home", "note": "Local scrape · Players O/U"},
     "pinnacle": {"label": "Pinnacle", "note": "Often empty on EuroLeague"},
     "unibet": {"label": "Unibet", "note": "Often empty on EuroLeague"},
     "williamhill": {"label": "William Hill", "note": "Often empty on EuroLeague"},
