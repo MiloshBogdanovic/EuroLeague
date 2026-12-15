@@ -24,6 +24,7 @@ from euro_betathome import load_betathome_lines
 from euro_oddspapi import BOARD_PATH as ODDSPAPI_BOARD_PATH
 from euro_oddspapi import BOOK_1XBET, BOOK_BET365, board_books, drop_finished_games, load_oddspapi_board
 from euro_oddspapi import slate_local_date, tip_local_date
+from euro_names import align_line, official_player, todays_event_labels
 from euro_utils import DATA_DIR
 
 BET365_BOARD_PATH = DATA_DIR / "bet365_points_board.json"
@@ -241,8 +242,29 @@ def iter_board_players(board: dict[str, Any] | None = None) -> list[dict[str, An
     for g in board.get("games") or []:
         event = g.get("event") or board.get("event") or ""
         tip = g.get("tip_off") or board.get("tip_off")
+        aligned_game = align_line(event=event, tip=tip)
+        if aligned_game is None:
+            # Past and future fixtures stay off Market cut.
+            day = tip_local_date(tip)
+            if day != slate_local_date():
+                continue
+        else:
+            event = aligned_game["event"]
+            tip = aligned_game["tip_off"]
         for p in g.get("players") or []:
             row = dict(p)
+            person = align_line(
+                event=event,
+                team=row.get("team_hint") or row.get("team"),
+                player=row.get("player"),
+                tip=tip,
+            )
+            if person is not None:
+                row["player"] = person["player"]
+                if person.get("team"):
+                    row["team_hint"] = person["team"]
+            elif row.get("player"):
+                row["player"] = official_player(row.get("player"))
             row["event"] = event
             row["tip_off"] = tip
             if not row.get("odds") and row.get("odds_by_book"):
@@ -638,18 +660,23 @@ def _scrape_points_index(book: str) -> list[dict[str, Any]]:
         ev = events_by_id.get(str(r.get("event_id") or "")) or {}
         event_name = r.get("event_name") or ev.get("event_name") or ev.get("text")
         tip = r.get("start_time") or ev.get("start_time")
-        # A known kickoff from another day is last round or a future card.
-        # Undated scrapes (Admiral) stay; the board day-filter blocks old fixtures.
-        tip_day = tip_local_date(tip)
-        if tip_day is not None and tip_day != slate_local_date():
+        aligned = align_line(
+            event=event_name,
+            team=r.get("team"),
+            player=r.get("player"),
+            tip=tip,
+        )
+        # Only today's official fixture. A blank Bet-at-home card still resolves
+        # through the club name; yesterday and tomorrow do not.
+        if aligned is None:
             continue
         out.append(
             {
                 "book": book,
-                "player": r.get("player"),
-                "team": r.get("team"),
-                "event": event_name,
-                "tip_off": tip,
+                "player": aligned["player"],
+                "team": aligned["team"],
+                "event": aligned["event"],
+                "tip_off": aligned["tip_off"],
                 "line": line,
                 "milestone": _line_to_milestone(line),
                 "over": float(r["over_odds"]) if r.get("over_odds") is not None else None,
@@ -1027,6 +1054,7 @@ def build_comparison(
             ((bah_meta or load_betathome_lines()).get("summary") or {}).get("points") or 0
         ),
         "slate_day": slate_local_date().isoformat(),
+        "name_style": "euroleague-v1",
         "oddspapi_fetched_at": board.get("fetched_at") if board.get("source") == "oddspapi" else None,
         "b365_margin_assumed": margin,
         "close_line_tol": close_tol,
@@ -1107,6 +1135,8 @@ def comparison_cache_is_fresh(
     if not payload:
         return False
     if str(payload.get("slate_day") or "") != slate_local_date().isoformat():
+        return False
+    if payload.get("name_style") != "euroleague-v1":
         return False
     if abs(float(payload.get("b365_margin_assumed") or 0) - margin) > 1e-6:
         return False

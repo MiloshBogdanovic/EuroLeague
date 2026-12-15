@@ -43,6 +43,7 @@ from euro_betathome import (
     load_betathome_lines,
     playwright_ready as betathome_playwright_ready,
 )
+from euro_names import todays_event_labels
 from euro_market_compare import (
     BOOK_ADMIRAL,
     COMPARE_PATH,
@@ -1073,7 +1074,10 @@ Example: Over 2.00 + Under 2.10 → sum 4.10, implied ≈ 0.976 → about **2.4%
         f"board `{board.get('source') or '—'}` · {len(games)} games"
     )
 
-    event_opts = ["All games"] + [g.get("event") or f"Game {i+1}" for i, g in enumerate(games)]
+    event_labels = [g.get("event") for g in games if g.get("event")]
+    if not event_labels:
+        event_labels = todays_event_labels()
+    event_opts = ["All games"] + event_labels
     # Scrape-anchored rows may have empty event — still list board games for filter.
     pick = st.selectbox("Filter by game", options=event_opts, key="h2h_game")
 
@@ -1247,7 +1251,10 @@ def _render_market_gaps_tab() -> None:
     else:
         cmp_payload = cached
 
-    event_opts = ["All games"] + [g.get("event") or f"Game {i+1}" for i, g in enumerate(games)]
+    event_labels = [g.get("event") for g in games if g.get("event")]
+    if not event_labels:
+        event_labels = todays_event_labels()
+    event_opts = ["All games"] + event_labels
     f1, f2 = st.columns([2, 1.2])
     with f1:
         pick = st.selectbox("Filter by game", options=event_opts, key="market_cut_game")
@@ -1625,7 +1632,10 @@ def render_api_fetch_page(*, selected_fetch_books: list[str] | None = None) -> N
         st.warning("Select at least one bookmaker to display.")
         return
 
-    event_opts = ["All games"] + [g.get("event") or f"Game {i+1}" for i, g in enumerate(games)]
+    event_labels = [g.get("event") for g in games if g.get("event")]
+    if not event_labels:
+        event_labels = todays_event_labels()
+    event_opts = ["All games"] + event_labels
     milestones = sorted(
         {str(r.get("milestone")) for r in rows if r.get("milestone")},
         key=lambda x: int(x.rstrip("+")) if str(x).rstrip("+").isdigit() else 999,

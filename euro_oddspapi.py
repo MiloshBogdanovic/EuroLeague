@@ -1344,6 +1344,39 @@ def tip_local_date(tip: object):
     return dt.astimezone(SLATE_TZ).date()
 
 
+def _official_game(game: dict[str, Any]) -> dict[str, Any]:
+    """Rename one fixture and its players to the EuroLeague schedule / log names."""
+    from euro_names import align_line, official_player
+
+    row = dict(game)
+    aligned = align_line(event=row.get("event"), tip=row.get("tip_off"))
+    if aligned is None:
+        return row
+    row["event"] = aligned["event"]
+    row["tip_off"] = aligned["tip_off"]
+    players = []
+    for player in row.get("players") or []:
+        if not isinstance(player, dict):
+            players.append(player)
+            continue
+        pp = dict(player)
+        person = align_line(
+            event=row.get("event"),
+            team=pp.get("team_hint") or pp.get("team"),
+            player=pp.get("player"),
+        )
+        if person is not None:
+            pp["player"] = person["player"]
+            if person.get("team"):
+                pp["team_hint"] = person["team"]
+        elif pp.get("player"):
+            pp["player"] = official_player(pp.get("player"))
+        players.append(pp)
+    if players:
+        row["players"] = players
+    return row
+
+
 def drop_finished_games(
     board: dict[str, Any] | None,
     *,
@@ -1366,7 +1399,7 @@ def drop_finished_games(
         if day != today:
             dropped += 1
             continue
-        kept.append(g)
+        kept.append(_official_game(g))
     out = dict(board)
     out["games"] = kept
     if dropped:
