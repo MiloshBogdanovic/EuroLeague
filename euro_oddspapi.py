@@ -15,6 +15,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -30,6 +31,8 @@ except ImportError:
 # --- constants -------------------------------------------------------------
 
 SPORT_ID_BASKETBALL = 11
+# Fixture cards and Market cut use this local day, not UTC midnight.
+SLATE_TZ = ZoneInfo("Europe/Belgrade")
 TOURNAMENT_ID_EUROLEAGUE = 138
 
 # Preferred slugs — Mozzart/MaxBet have no player props on OddsPapi; use Superbet.
@@ -1308,19 +1311,90 @@ def refresh_euroleague_props(
     }
 
 
+def _parse_board_tip(tip: object) -> datetime | None:
+    if tip is None:
+        return None
+    s = str(tip).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def slate_local_date(now: datetime | None = None):
+    """Calendar day for the slate (Europe/Belgrade)."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current.astimezone(SLATE_TZ).date()
+
+
+def tip_local_date(tip: object):
+    """Local calendar date of a tip-off, or None when it does not parse."""
+    dt = _parse_board_tip(tip)
+    if dt is None:
+        return None
+    return dt.astimezone(SLATE_TZ).date()
+
+
+def drop_finished_games(
+    board: dict[str, Any] | None,
+    *,
+    grace_hours: float = 3.0,
+) -> dict[str, Any]:
+    """Keep only fixtures whose tip-off is today (local).
+
+    The JSON snapshot still holds the previous round until the next refresh.
+    Market cut and API Fetch must not keep showing that day.
+    ``grace_hours`` is unused; the slate is the local calendar day.
+    """
+    _ = grace_hours
+    if not board:
+        return {"games": [], "players": []}
+    today = slate_local_date()
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for g in board.get("games") or []:
+        day = tip_local_date(g.get("tip_off"))
+        if day != today:
+            dropped += 1
+            continue
+        kept.append(g)
+    out = dict(board)
+    out["games"] = kept
+    if dropped:
+        out["dropped_finished_games"] = dropped
+    if dropped and not kept:
+        out["stale_slate"] = True
+    summary = dict(out.get("summary") or {})
+    summary["games"] = len(kept)
+    summary["players"] = sum(len(g.get("players") or []) for g in kept)
+    if dropped:
+        summary["dropped_finished_games"] = dropped
+    out["summary"] = summary
+    return out
+
+
 def load_oddspapi_board() -> dict[str, Any]:
     if BOARD_PATH.exists():
         try:
             data = json.loads(BOARD_PATH.read_text(encoding="utf-8"))
             data["path"] = str(BOARD_PATH)
-            return data
+            return drop_finished_games(data)
         except (OSError, json.JSONDecodeError):
             pass
     if UNIFIED_PATH.exists():
         try:
             data = json.loads(UNIFIED_PATH.read_text(encoding="utf-8"))
             data["path"] = str(UNIFIED_PATH)
-            return data
+            return drop_finished_games(data)
         except (OSError, json.JSONDecodeError):
             pass
     return {"games": [], "players": [], "path": None, "source": None}
@@ -1331,7 +1405,12 @@ def load_oddspapi_meta() -> dict[str, Any]:
     games = board.get("games") or []
     n_players = sum(len(g.get("players") or []) for g in games)
     empty_note = board.get("empty_props_note")
-    if not empty_note and board.get("source") == "oddspapi" and n_players == 0:
+    if board.get("stale_slate"):
+        empty_note = (
+            "Saved OddsPapi board is the previous round. Those games have tipped off, "
+            "so the prices are hidden. Refresh to load the current slate."
+        )
+    elif not empty_note and board.get("source") == "oddspapi" and n_players == 0:
         empty_note = EMPTY_PROPS_NOTE
     return {
         "fetched_at": board.get("fetched_at"),

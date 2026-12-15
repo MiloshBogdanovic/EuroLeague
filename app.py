@@ -1139,6 +1139,12 @@ def _render_market_gaps_tab() -> None:
     board = load_props_board()
     games = board.get("games") or []
     src_label = board.get("source") or "screenshot"
+    if board.get("stale_slate"):
+        st.warning(
+            "Exact and close rows are limited to today's games. The saved OddsPapi "
+            "board is an earlier round, so those prices are hidden until you refresh it. "
+            "Bet-at-home is not on OddsPapi; today's Bet-at-home lines come from the local scrape."
+        )
     book_opts = available_compare_books(board, include_admiral=True)
     if not book_opts:
         book_opts = list(DEFAULT_BOOKS)
@@ -1781,9 +1787,12 @@ def main() -> None:
                 f"fetched={x2_meta.get('fetched_at') or '—'}"
             )
             bah_meta = load_betathome_lines()
+            bah_dropped = int((bah_meta.get("summary") or {}).get("dropped_finished") or 0)
+            bah_note = f" · hid {bah_dropped} from finished games" if bah_dropped else ""
             st.caption(
-                f"Bet-at-home rows={bah_meta.get('summary', {}).get('row_count', 0)} · "
+                f"Bet-at-home open rows={bah_meta.get('summary', {}).get('row_count', 0)} · "
                 f"fetched={bah_meta.get('fetched_at') or '—'}"
+                f"{bah_note}"
             )
             scrape_ok, scrape_reason = playwright_ready()
             x2_ok, x2_reason = onex2_playwright_ready()

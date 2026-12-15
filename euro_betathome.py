@@ -1,12 +1,15 @@
 """
 Bet-at-home EuroLeague player Points O/U scrape.
 
-OddsPapi does not list bet-at-home. Sportsbook lives in the sports2 iframe and
-feeds player markets over WAMP (`wss://sportsapiem.bet-at-home.com/v2`).
+OddsPapi's bookmaker catalog does not include bet-at-home, and a live
+EuroLeague basketball fixture does not return that book either. The sportsbook
+lives in the sports2 iframe and feeds player markets over WAMP
+(`wss://sportsapiem.bet-at-home.com/v2`).
 
-We open each event's `/players` page on sports2, capture the Players market-group
-INITIAL_DUMP, and write `data/betathome_lines.json` for Market cut
-(book slug `betathome`).
+We open each still-upcoming event's `/players` page on sports2, capture the
+Players market-group INITIAL_DUMP, and write `data/betathome_lines.json` for
+Market cut (book slug `betathome`). Finished fixtures are dropped on scrape
+and again on load so last-round closing lines never stay on the board.
 """
 
 from __future__ import annotations
@@ -14,9 +17,10 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from euro_utils import DATA_DIR
 
@@ -38,6 +42,15 @@ MARKET_MAP = {
 }
 
 POINTS_TYPES = {"Player Score Over/Under"}
+
+# sports2 card times are Europe/Belgrade (CET/CEST), e.g. "Today 17:00" = 16:00Z in winter.
+LOCAL_TZ = ZoneInfo("Europe/Belgrade")
+# Keep a fixture until this long after tip-off, then treat the card as last round.
+FINISHED_GRACE = timedelta(hours=3)
+
+_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+_TIME_RE = re.compile(r"\b(\d{1,2}):(\d{2})\b")
+_REL_RE = re.compile(r"\b(today|tomorrow|yesterday)\b", re.I)
 
 
 def is_streamlit_cloud() -> bool:
@@ -71,6 +84,84 @@ def _players_url(event_path_or_url: str) -> str:
 def _event_id_from_url(url: str) -> str | None:
     m = re.search(r"/(\d{15,})(?:/|$)", url or "")
     return m.group(1) if m else None
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def parse_fetched_at(value: object) -> datetime | None:
+    if not value:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("Z"):
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return _as_utc(dt)
+
+
+def parse_event_kickoff(text: str, *, anchor: datetime | None = None) -> datetime | None:
+    """Parse a sports2 card label into UTC.
+
+    Examples: ``Today 17:00``, ``Tomorrow 20:30``, ``15/12 18:00``.
+    ``Today`` / ``Tomorrow`` are relative to ``anchor`` (the scrape time).
+    """
+    raw = text or ""
+    rel = _REL_RE.search(raw)
+    dm = _DATE_RE.search(raw)
+    tm = _TIME_RE.search(raw)
+    if not rel and not dm:
+        return None
+    anchor_utc = _as_utc(anchor) or datetime.now(timezone.utc)
+    local_anchor = anchor_utc.astimezone(LOCAL_TZ)
+    hour, minute = (int(tm.group(1)), int(tm.group(2))) if tm else (0, 0)
+    if rel:
+        word = rel.group(1).lower()
+        day = local_anchor.date()
+        if word == "tomorrow":
+            day += timedelta(days=1)
+        elif word == "yesterday":
+            day -= timedelta(days=1)
+    else:
+        day_n = int(dm.group(1))
+        month_n = int(dm.group(2))
+        year_raw = dm.group(3)
+        if year_raw:
+            year_n = int(year_raw)
+            if year_n < 100:
+                year_n += 2000
+        else:
+            year_n = local_anchor.year
+        try:
+            probe = datetime(year_n, month_n, day_n, tzinfo=LOCAL_TZ)
+        except ValueError:
+            return None
+        if probe.date() < local_anchor.date() - timedelta(days=200):
+            year_n += 1
+        day = datetime(year_n, month_n, day_n).date()
+    try:
+        local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=LOCAL_TZ)
+    except ValueError:
+        return None
+    return local.astimezone(timezone.utc)
+
+
+def kickoff_still_open(kickoff: datetime | None, *, now: datetime | None = None) -> bool:
+    """True when tip-off is still ahead or inside the short post-tip grace window."""
+    kick = _as_utc(kickoff)
+    if kick is None:
+        return False
+    current = _as_utc(now) or datetime.now(timezone.utc)
+    return kick >= current - FINISHED_GRACE
 
 
 def parse_players_dump(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -235,6 +326,7 @@ def save_lines_payload(
             "over_odds": float(r["over_odds"]) if r.get("over_odds") is not None else None,
             "market": market,
             "source": r.get("source") or source,
+            "start_time": r.get("start_time"),
         }
         clean.append(row)
         by_market[market] = by_market.get(market, 0) + 1
@@ -267,6 +359,60 @@ def save_lines_payload(
     return LINES_PATH
 
 
+def _kickoff_for_event(
+    event: dict[str, Any],
+    *,
+    anchor: datetime | None,
+) -> datetime | None:
+    stored = parse_fetched_at(event.get("start_time"))
+    if stored is not None:
+        return stored
+    return parse_event_kickoff(str(event.get("text") or event.get("event_name") or ""), anchor=anchor)
+
+
+def _open_lines(
+    rows: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    *,
+    anchor: datetime | None,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Drop lines whose fixture has already finished.
+
+    A line with no kickoff is kept only when the snapshot itself is fresh
+    (same local day as ``now``). Older undated dumps are last-round leftovers.
+    """
+    current = _as_utc(now) or datetime.now(timezone.utc)
+    by_id: dict[str, datetime | None] = {}
+    for ev in events or []:
+        eid = str(ev.get("event_id") or "")
+        if eid:
+            by_id[eid] = _kickoff_for_event(ev, anchor=anchor)
+
+    snapshot_is_fresh = False
+    if anchor is not None:
+        snapshot_is_fresh = anchor.astimezone(LOCAL_TZ).date() == current.astimezone(LOCAL_TZ).date()
+
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for row in rows:
+        eid = str(row.get("event_id") or "")
+        kick = parse_fetched_at(row.get("start_time"))
+        if kick is None and eid in by_id:
+            kick = by_id[eid]
+        if kick is None:
+            if snapshot_is_fresh:
+                kept.append(row)
+            else:
+                dropped += 1
+            continue
+        if kickoff_still_open(kick, now=current):
+            kept.append(row)
+        else:
+            dropped += 1
+    return kept, dropped
+
+
 def load_betathome_lines() -> dict[str, Any]:
     for path in (LINES_PATH, CAPTURE_PATH):
         if not path.exists():
@@ -275,20 +421,34 @@ def load_betathome_lines() -> dict[str, Any]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        rows = data.get("lines") or data.get("dom_lines") or []
+        rows = list(data.get("lines") or data.get("dom_lines") or [])
+        events = list(data.get("events") or [])
+        anchor = parse_fetched_at(data.get("fetched_at"))
+        open_rows, dropped = _open_lines(rows, events, anchor=anchor)
+        by_market: dict[str, int] = {}
+        for r in open_rows:
+            m = str(r.get("market") or "Points")
+            by_market[m] = by_market.get(m, 0) + 1
         return {
             "fetched_at": data.get("fetched_at"),
             "source": data.get("source") or "file",
-            "summary": data.get("summary")
-            or {"row_count": len(rows), "by_market": {"Points": len(rows)}},
-            "lines": rows,
+            "summary": {
+                "row_count": len(open_rows),
+                "by_market": by_market,
+                "points": by_market.get("Points", 0),
+                "dropped_finished": dropped,
+                "stored_rows": len(rows),
+            },
+            "lines": open_rows,
+            "events": events,
             "path": str(path),
         }
     return {
         "fetched_at": None,
         "source": None,
-        "summary": {"row_count": 0, "by_market": {}},
+        "summary": {"row_count": 0, "by_market": {}, "dropped_finished": 0},
         "lines": [],
+        "events": [],
         "path": None,
     }
 
@@ -430,12 +590,37 @@ async def fetch_player_points_async(
                 seen_ids.add(eid)
                 events.append({"href": href, "text": text, "event_id": eid})
 
+            scrape_now = datetime.now(timezone.utc)
+            upcoming: list[dict[str, str]] = []
+            skipped_finished = 0
+            for ev in events:
+                kick = parse_event_kickoff(str(ev.get("text") or ""), anchor=scrape_now)
+                if kick is not None and not kickoff_still_open(kick, now=scrape_now):
+                    skipped_finished += 1
+                    continue
+                if kick is not None:
+                    ev["start_time"] = kick.strftime("%Y-%m-%dT%H:%M:%SZ")
+                upcoming.append(ev)
+            events = upcoming
             if max_events is not None:
                 events = events[: max(0, int(max_events))]
             steps.append(f"events_{len(events)}")
+            if skipped_finished:
+                steps.append(f"skip_finished_{skipped_finished}")
 
             if not events:
                 await browser.close()
+                if skipped_finished:
+                    return {
+                        "saved_to": None,
+                        "error": (
+                            "Bet-at-home tournament page only listed fixtures that "
+                            "have already tipped off. Nothing saved."
+                        ),
+                        "steps": steps,
+                        "summary": {"row_count": 0, "by_market": {}, "dropped_finished": skipped_finished},
+                        "lines": [],
+                    }
                 return {
                     "saved_to": None,
                     "error": "No Euroleague event links found on bet-at-home tournament page.",
@@ -485,15 +670,20 @@ async def fetch_player_points_async(
                     steps.append(f"dom_{eid}_{len(event_rows)}")
 
                 points_n = sum(1 for r in event_rows if r.get("market") == "Points")
+                start_time = ev.get("start_time")
                 event_metas.append(
                     {
                         "event_id": eid,
                         "url": players_url,
                         "text": ev.get("text"),
+                        "start_time": start_time,
                         "rows": len(event_rows),
                         "points": points_n,
                     }
                 )
+                if start_time:
+                    for r in event_rows:
+                        r["start_time"] = start_time
                 all_rows.extend(event_rows)
 
         finally:

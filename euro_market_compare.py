@@ -22,7 +22,8 @@ from euro_1x2online import load_1x2online_lines
 from euro_betathome import BOOK_SLUG as BOOK_BETATHOME
 from euro_betathome import load_betathome_lines
 from euro_oddspapi import BOARD_PATH as ODDSPAPI_BOARD_PATH
-from euro_oddspapi import BOOK_1XBET, BOOK_BET365, board_books, load_oddspapi_board
+from euro_oddspapi import BOOK_1XBET, BOOK_BET365, board_books, drop_finished_games, load_oddspapi_board
+from euro_oddspapi import slate_local_date, tip_local_date
 from euro_utils import DATA_DIR
 
 BET365_BOARD_PATH = DATA_DIR / "bet365_points_board.json"
@@ -111,7 +112,7 @@ def load_bet365_board(path: Path | None = None) -> dict[str, Any]:
     if not path.exists():
         return {"games": [], "players": [], "path": None, "source": None}
     data = json.loads(path.read_text(encoding="utf-8"))
-    return _normalize_board_shape(data, path)
+    return drop_finished_games(_normalize_board_shape(data, path))
 
 
 def _board_player_count(board: dict[str, Any] | None) -> int:
@@ -214,9 +215,11 @@ def load_props_board(*, prefer_oddspapi: bool = True) -> dict[str, Any]:
         )
     if b365_n > 0:
         return b365
-    return _normalize_board_shape(
-        op, Path(op["path"]) if op.get("path") else ODDSPAPI_BOARD_PATH
-    ) if op_n else b365
+    if op.get("stale_slate") or op.get("path"):
+        return _normalize_board_shape(
+            op, Path(op["path"]) if op.get("path") else ODDSPAPI_BOARD_PATH
+        )
+    return b365
 
 
 def active_board_path(board: dict[str, Any] | None = None) -> Path | None:
@@ -308,8 +311,8 @@ def board_player_summary(
             if not name:
                 continue
             hint = q.get("team")
-            event = ""
-            tip_off = None
+            event = q.get("event") or ""
+            tip_off = q.get("tip_off")
             best = 0
             for p in board_players:
                 score = _name_match_score(
@@ -317,14 +320,17 @@ def board_player_summary(
                 )
                 if score > best:
                     best = score
-                    event = p.get("event") or ""
-                    tip_off = p.get("tip_off")
+                    # Only borrow the board label when that fixture is also today.
+                    board_day = tip_local_date(p.get("tip_off"))
+                    if board_day is None or board_day == slate_local_date():
+                        event = p.get("event") or event
+                        tip_off = p.get("tip_off") or tip_off
             key = _norm_name(name)
             row = by_name.setdefault(
                 key,
                 {
-                    "event": event if best > 0 else "",
-                    "tip_off": tip_off if best > 0 else None,
+                    "event": event,
+                    "tip_off": tip_off,
                     "player": name,
                     "team_hint": hint,
                     "books": primary_book,
@@ -616,6 +622,11 @@ def _quotes_for_book_on_player(player: dict[str, Any], book: str) -> list[dict[s
 
 def _scrape_points_index(book: str) -> list[dict[str, Any]]:
     payload = _load_scrape_payload(book)
+    events_by_id: dict[str, dict[str, Any]] = {}
+    for ev in payload.get("events") or []:
+        eid = str(ev.get("event_id") or "")
+        if eid:
+            events_by_id[eid] = ev
     out = []
     for r in payload.get("lines") or []:
         if str(r.get("market") or "") not in ("Points", "Ukupno Poena", "Ukupno poena"):
@@ -624,11 +635,21 @@ def _scrape_points_index(book: str) -> list[dict[str, Any]]:
             line = float(r["line"])
         except (TypeError, ValueError, KeyError):
             continue
+        ev = events_by_id.get(str(r.get("event_id") or "")) or {}
+        event_name = r.get("event_name") or ev.get("event_name") or ev.get("text")
+        tip = r.get("start_time") or ev.get("start_time")
+        # A known kickoff from another day is last round or a future card.
+        # Undated scrapes (Admiral) stay; the board day-filter blocks old fixtures.
+        tip_day = tip_local_date(tip)
+        if tip_day is not None and tip_day != slate_local_date():
+            continue
         out.append(
             {
                 "book": book,
                 "player": r.get("player"),
                 "team": r.get("team"),
+                "event": event_name,
+                "tip_off": tip,
                 "line": line,
                 "milestone": _line_to_milestone(line),
                 "over": float(r["over_odds"]) if r.get("over_odds") is not None else None,
@@ -865,8 +886,10 @@ def build_comparison(
             name = aq.get("player") or ""
             hint = aq.get("team")
             matched_p = _match_board_player(name, hint)
-            event = (matched_p.get("event") or "") if matched_p else ""
-            tip_off = matched_p.get("tip_off") if matched_p else None
+            # The scrape line belongs to its own fixture. Do not relabel it with
+            # a leftover board game from the previous round.
+            event = aq.get("event") or ((matched_p.get("event") or "") if matched_p else "")
+            tip_off = aq.get("tip_off") or (matched_p.get("tip_off") if matched_p else None)
             pq = {
                 "line": aq["line"],
                 "milestone": aq.get("milestone"),
@@ -1000,6 +1023,10 @@ def build_comparison(
         "admiral_fetched_at": adm_meta.get("fetched_at"),
         "1x2online_fetched_at": x2_meta.get("fetched_at"),
         "betathome_fetched_at": bah_meta.get("fetched_at"),
+        "betathome_open_points": int(
+            ((bah_meta or load_betathome_lines()).get("summary") or {}).get("points") or 0
+        ),
+        "slate_day": slate_local_date().isoformat(),
         "oddspapi_fetched_at": board.get("fetched_at") if board.get("source") == "oddspapi" else None,
         "b365_margin_assumed": margin,
         "close_line_tol": close_tol,
@@ -1079,6 +1106,8 @@ def comparison_cache_is_fresh(
 ) -> bool:
     if not payload:
         return False
+    if str(payload.get("slate_day") or "") != slate_local_date().isoformat():
+        return False
     if abs(float(payload.get("b365_margin_assumed") or 0) - margin) > 1e-6:
         return False
     if abs(float(payload.get("close_line_tol") or 0) - close_tol) > 1e-6:
@@ -1097,6 +1126,10 @@ def comparison_cache_is_fresh(
         return False
     bah = load_betathome_lines()
     if (payload.get("betathome_fetched_at") or None) != (bah.get("fetched_at") or None):
+        return False
+    live_bah_points = int((bah.get("summary") or {}).get("points") or 0)
+    cached_bah_points = payload.get("betathome_open_points")
+    if cached_bah_points is None or int(cached_bah_points) != live_bah_points:
         return False
     board = load_props_board()
     if (payload.get("oddspapi_fetched_at") or None) != (
@@ -1143,6 +1176,12 @@ def comparison_table_df(
         "all": "all_rows",
     }.get(tier, "all_rows")
     rows = list(payload.get(key) or [])
+    today = slate_local_date()
+    rows = [
+        r
+        for r in rows
+        if (tip_local_date(r.get("tip_off")) in (None, today))
+    ]
     if other_book:
         rows = [r for r in rows if r.get("other_book") == other_book]
     if not rows:
