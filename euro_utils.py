@@ -86,14 +86,80 @@ def parse_minutes(value) -> float:
     return int(minutes) + int(seconds) / 60.0
 
 
-def load_schedule(season: int) -> pd.DataFrame:
-    schedule = Schedule("E").get_schedule(season)
+def _schedule_cache_path(season: int) -> Path:
+    return DATA_DIR / f"schedule_E{season}.csv"
+
+
+def _normalize_schedule(schedule: pd.DataFrame) -> pd.DataFrame:
     schedule = schedule.copy()
     schedule["game"] = schedule["game"].astype(int)
     schedule["gameday"] = pd.to_numeric(schedule["gameday"], errors="coerce").astype("Int64")
     schedule["played_bool"] = schedule["played"].astype(str).str.lower().eq("true")
     schedule["date_parsed"] = pd.to_datetime(schedule["date"], format="%b %d, %Y", errors="coerce")
     return schedule
+
+
+def _is_transient_http_error(exc: BaseException) -> bool:
+    """SSL EOF / connection resets from api-live.euroleague.net are common and retryable."""
+    msg = str(exc).lower()
+    needles = (
+        "ssleoferror",
+        "unexpected_eof",
+        "eof occurred in violation of protocol",
+        "connection reset",
+        "connection aborted",
+        "remotely closed",
+        "max retries exceeded",
+        "timed out",
+        "timeout",
+        "temporarily unavailable",
+        "503",
+        "502",
+        "504",
+    )
+    return any(n in msg for n in needles)
+
+
+def load_schedule(season: int, *, use_cache: bool = True) -> pd.DataFrame:
+    """
+    Fetch the EuroLeague schedule for a season start year (e.g. 2026 → E2026).
+
+    Retries transient SSL/connection failures from api-live.euroleague.net and
+    falls back to a local CSV cache when the live API is unreachable.
+    """
+    cache_path = _schedule_cache_path(int(season))
+    last_exc: Exception | None = None
+
+    for attempt in range(MAX_RETRIES):
+        try:
+            schedule = Schedule("E").get_schedule(int(season))
+            out = _normalize_schedule(schedule)
+            if use_cache:
+                try:
+                    DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    out.to_csv(cache_path, index=False)
+                except OSError:
+                    pass
+            return out
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if not _is_transient_http_error(exc):
+                break
+            time.sleep(min(20.0, (1.5**attempt) + 0.5))
+
+    if use_cache and cache_path.exists():
+        cached = pd.read_csv(cache_path, parse_dates=["date_parsed"])
+        # Re-derive booleans in case older cache columns drifted.
+        if "played_bool" not in cached.columns and "played" in cached.columns:
+            cached["played_bool"] = cached["played"].astype(str).str.lower().eq("true")
+        if "date_parsed" not in cached.columns and "date" in cached.columns:
+            cached["date_parsed"] = pd.to_datetime(
+                cached["date"], format="%b %d, %Y", errors="coerce"
+            )
+        return cached
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def current_gameday(schedule: pd.DataFrame) -> int | None:
