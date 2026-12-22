@@ -31,22 +31,21 @@ from euro_admiralbet import (
     is_streamlit_cloud,
     load_admiralbet_lines,
     match_player_lines,
-    playwright_ready,
-)
-from euro_1x2online import (
-    fetch_player_points as fetch_1x2online_points,
-    load_1x2online_lines,
-    playwright_ready as onex2_playwright_ready,
 )
 from euro_betathome import (
     fetch_player_points as fetch_betathome_points,
     load_betathome_lines,
-    playwright_ready as betathome_playwright_ready,
 )
 from euro_names import todays_event_labels
+from euro_rotowire import (
+    fetch_player_points as fetch_rotowire_points,
+    load_rotowire_lines,
+)
 from euro_market_compare import (
     BOOK_ADMIRAL,
     COMPARE_PATH,
+    EXTERNAL_BOOKS,
+    ROTO_BOOKS,
     SCRAPE_BOOKS,
     DEFAULT_B365_MARGIN,
     DEFAULT_CLOSE_LINE_TOL,
@@ -63,11 +62,6 @@ from euro_market_compare import (
     load_props_board,
     odds_h2h_table_df,
     save_comparison,
-)
-from euro_bet365_rapid import (
-    api_ready as bet365_rapid_ready,
-    load_bet365_rapid_meta,
-    refresh_euroleague_bet365_points,
 )
 from euro_oddspapi import (
     DEFAULT_BOOKS,
@@ -582,7 +576,7 @@ def render_player_form_vs_baselines(
     if not market_by_stat:
         st.caption(
             f"No matching O/U lines for **{player_name or 'this player'}** "
-            f"(last odds file: {fetched}). Refresh from the sidebar after MCP/local scrape."
+            f"(last odds file: {fetched}). Refresh odds from Market cut."
         )
     else:
         st.caption(
@@ -935,6 +929,53 @@ def render_h2h_block(season: int, team_code: str, our_form: pd.DataFrame) -> Non
             )
 
 
+def _refresh_all_scrapes() -> tuple[list[str], list[str]]:
+    """Pull AdmiralBet, Bet-at-home, and Rotowire Points. Returns (ok notes, errors)."""
+    notes: list[str] = []
+    errors: list[str] = []
+
+    try:
+        admiral = fetch_euroleague_player_totals(wait_ms=12000)
+        if admiral.get("error"):
+            errors.append(f"AdmiralBet: {admiral['error']}")
+        else:
+            notes.append(
+                f"AdmiralBet {admiral.get('summary', {}).get('row_count', 0)} lines"
+            )
+            ui_log(f"AdmiralBet refresh: {admiral.get('summary')}")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"AdmiralBet: {exc}")
+        ui_log(f"AdmiralBet refresh failed: {exc}\n{traceback.format_exc()}", "error")
+
+    try:
+        bah = fetch_betathome_points(wait_ms=12000)
+        if bah.get("error"):
+            errors.append(f"Bet-at-home: {bah['error']}")
+        else:
+            notes.append(
+                f"Bet-at-home {bah.get('summary', {}).get('row_count', 0)} lines"
+            )
+            ui_log(f"Bet-at-home refresh: {bah.get('summary')}")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"Bet-at-home: {exc}")
+        ui_log(f"Bet-at-home refresh failed: {exc}\n{traceback.format_exc()}", "error")
+
+    try:
+        roto = fetch_rotowire_points()
+        if roto.get("error"):
+            errors.append(f"Rotowire: {roto['error']}")
+        else:
+            notes.append(
+                f"Rotowire {roto.get('summary', {}).get('row_count', 0)} Points lines"
+            )
+            ui_log(f"Rotowire refresh: {roto.get('summary')}")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"Rotowire: {exc}")
+        ui_log(f"Rotowire refresh failed: {exc}\n{traceback.format_exc()}", "error")
+
+    return notes, errors
+
+
 def render_market_cut_page() -> None:
     """Market gaps + Odd H2H arb scanner."""
     st.title("Market cut")
@@ -946,6 +987,8 @@ def render_market_cut_page() -> None:
 
 
 def _fmt_market_book(s: str) -> str:
+    if s in ROTO_BOOKS:
+        return f"{book_label(s)} (Rotowire)"
     if s in SCRAPE_BOOKS:
         return f"{book_label(s)} (scrape)"
     return f"{book_label(s)} ({s})"
@@ -1122,7 +1165,8 @@ def _render_market_gaps_tab() -> None:
     st.caption(
         "Pick a **primary** bookmaker, then compare its Points Over/Under to every "
         "other selected book on the **same line** or within your **close-line ±** "
-        "tolerance. Local scrapes: `admiralbet` · `1x2online` · `betathome`."
+        "tolerance. Local scrapes: `admiralbet` · `betathome`. "
+        "Rotowire Points books use decimal odds converted from the American prices."
     )
     with st.expander("How gaps work", expanded=False):
         st.markdown(
@@ -1175,7 +1219,7 @@ def _render_market_gaps_tab() -> None:
             default=default_others,
             format_func=_fmt_market_book,
             key="market_cut_compare_books",
-            help="OddsPapi books + local scrapes (AdmiralBet, 1x2online, Bet-at-home).",
+            help="OddsPapi books, local scrapes (AdmiralBet, Bet-at-home), and Rotowire Points books.",
         )
     with c3:
         close_tol = st.slider(
@@ -1206,6 +1250,43 @@ def _render_market_gaps_tab() -> None:
             f"Source: **{src_label}** · **{len(games)}** games · "
             f"**{len(players)}** players · `{COMPARE_PATH.name}`"
         )
+
+    roto_payload = load_rotowire_lines()
+    roto_lines = list(roto_payload.get("lines") or [])
+    with st.expander(
+        f"Rotowire Points — {len(roto_lines)} lines"
+        + (f" · {roto_payload.get('slate_day')}" if roto_payload.get("slate_day") else ""),
+        expanded=False,
+    ):
+        if not roto_lines:
+            st.info(
+                "No Rotowire Points lines for today. Use Scrape all odds."
+            )
+        else:
+            st.caption(
+                "Each sportsbook line from the Rotowire Points table. "
+                "American prices are converted to decimal odds "
+                "(−115 → 1.87, +105 → 2.05). "
+                "Margin is the two-way overround: 1/Over + 1/Under − 1."
+            )
+            roto_df = pd.DataFrame(
+                [
+                    {
+                        "player": r.get("player"),
+                        "team": r.get("team"),
+                        "event": r.get("event_name"),
+                        "book": r.get("book_label") or r.get("book"),
+                        "line": r.get("line"),
+                        "over": r.get("over_odds"),
+                        "under": r.get("under_odds"),
+                        "margin": r.get("margin"),
+                        "over_american": r.get("over_american"),
+                        "under_american": r.get("under_american"),
+                    }
+                    for r in roto_lines
+                ]
+            )
+            st.dataframe(roto_df, width="stretch", hide_index=True)
 
     if not compare_books:
         st.warning("Select at least one bookmaker to compare against.")
@@ -1277,7 +1358,7 @@ def _render_market_gaps_tab() -> None:
             else:
                 st.warning(
                     f"No players on **{book_label(primary)}** — pick another primary book "
-                    "or refresh OddsPapi / scrapes from the sidebar."
+                    "or use Scrape all odds / Fetch from API."
                 )
         else:
             if pick == "All games":
@@ -1286,7 +1367,7 @@ def _render_market_gaps_tab() -> None:
                 show = [p for p in players if p.get("event") == pick]
                 # Scrape primaries may lack an event match — keep unmatched rows
                 # when filtering so the table is not blank.
-                if not show and primary in SCRAPE_BOOKS:
+                if not show and primary in EXTERNAL_BOOKS:
                     show = [p for p in players if not (p.get("event") or "").strip()]
                     if show:
                         st.caption(
@@ -1315,8 +1396,8 @@ def _render_market_gaps_tab() -> None:
         f"far **{summ.get('far_nearest', 0)}** · "
         f"OddsPapi `{cmp_payload.get('oddspapi_fetched_at') or '—'}` · "
         f"Admiral `{cmp_payload.get('admiral_fetched_at') or '—'}` · "
-        f"1x2 `{cmp_payload.get('1x2online_fetched_at') or '—'}` · "
-        f"BAH `{cmp_payload.get('betathome_fetched_at') or '—'}`"
+        f"BAH `{cmp_payload.get('betathome_fetched_at') or '—'}` · "
+        f"Rotowire `{cmp_payload.get('rotowire_fetched_at') or '—'}`"
     )
 
     if (
@@ -1325,7 +1406,7 @@ def _render_market_gaps_tab() -> None:
     ):
         st.warning(
             "No same/close line overlaps. Try a wider close-line ±, another primary book, "
-            "or refresh OddsPapi / Admiral from the sidebar."
+            "or use Scrape all odds / Fetch from API."
         )
 
     def _filter_view(df: pd.DataFrame) -> pd.DataFrame:
@@ -1404,6 +1485,69 @@ def _render_market_gaps_tab() -> None:
             mask = mask | df["primary_under_real"].fillna(False).astype(bool)
         return df.loc[mask].reset_index(drop=True)
 
+    def _top_gaps(
+        df: pd.DataFrame,
+        gap_col: str,
+        *,
+        n: int = 5,
+        negative: bool = False,
+        line_diff: float | None = None,
+    ) -> pd.DataFrame:
+        """Top gaps from the current table. Negative Under gaps sort most negative first."""
+        if df.empty or gap_col not in df.columns:
+            return df.iloc[0:0].copy()
+        gaps = pd.to_numeric(df[gap_col], errors="coerce")
+        if negative:
+            out = df[gaps.notna() & (gaps < 0)].copy()
+        else:
+            out = df[gaps.notna() & (gaps > 0)].copy()
+        if line_diff is not None:
+            if "line_diff" not in out.columns:
+                return out.iloc[0:0].copy()
+            diff = pd.to_numeric(out["line_diff"], errors="coerce")
+            out = out[diff.sub(float(line_diff)).abs() < 1e-6]
+        if out.empty:
+            return out.reset_index(drop=True)
+        # One row per player: keep that player's strongest gap in this category.
+        out = (
+            out.sort_values(gap_col, ascending=negative)
+            .drop_duplicates(subset=["player"], keep="first")
+            .head(n)
+        )
+        if gap_col == over_col:
+            show_cols = [
+                "player",
+                gap_col,
+                "other_book",
+                "line",
+                "other_line",
+                "line_diff",
+                f"{primary_label}_over",
+                "other_over",
+                "event",
+            ]
+        else:
+            show_cols = [
+                "player",
+                gap_col,
+                "other_book",
+                "line",
+                "other_line",
+                "line_diff",
+                f"{primary_label}_under_used",
+                "other_under",
+                "event",
+            ]
+        show_cols = [c for c in show_cols if c in out.columns]
+        return out[show_cols].reset_index(drop=True)
+
+    def _show_top_gaps(df: pd.DataFrame, title: str, empty: str) -> None:
+        st.markdown(f"**{title}**")
+        if df.empty:
+            st.caption(empty)
+        else:
+            st.dataframe(df, width="stretch", hide_index=True)
+
     st.subheader("1) Exact same line")
     st.markdown(
         f"**Over gap** = {book_label(primary_label)} Over − other Over "
@@ -1436,6 +1580,21 @@ def _render_market_gaps_tab() -> None:
             + (" Try turning off **Only rows with Under odds**." if exact_under_only else "")
         )
     else:
+        st.caption(
+            "Top 5 from this exact-line table, one row per player. "
+            "Positive Over gap = primary Over is longer than the other book. "
+            "Negative Under gap = primary Under is longer than the other book’s Under."
+        )
+        _show_top_gaps(
+            _top_gaps(exact_df, over_col),
+            "Top 5 positive Over gaps",
+            "No positive Over gaps in this exact-line table.",
+        )
+        _show_top_gaps(
+            _top_gaps(exact_df, under_col, negative=True),
+            "Top 5 negative Under gaps",
+            "No negative Under gaps in this exact-line table.",
+        )
         _gap_metrics(exact_df, "Exact-match gap highlights")
         st.caption("🔴 MASSIVE undercut · 🟠 undercut · 🟢 primary longer")
         st.dataframe(decorate_flags(exact_df), width="stretch", hide_index=True)
@@ -1449,6 +1608,22 @@ def _render_market_gaps_tab() -> None:
         st.info(f"No close-line pairs within ±{close_tol:g} for this filter.")
     else:
         st.caption(f"Close rows: **{summ.get('close_line_matches', 0)}** (all games) · 🟡 close line")
+        st.caption(
+            "Over list uses line difference +1 (other line is 1 point above the primary line). "
+            "Under list uses line difference -1 (other line is 1 point below the primary line). "
+            "Positive Over gap = primary Over is longer. "
+            "Negative Under gap = primary Under is longer."
+        )
+        _show_top_gaps(
+            _top_gaps(close_df, over_col, line_diff=1.0),
+            "Top 5 positive Over gaps · line difference 1",
+            "No positive Over gaps with line difference 1.",
+        )
+        _show_top_gaps(
+            _top_gaps(close_df, under_col, negative=True, line_diff=-1.0),
+            "Top 5 negative Under gaps · line difference -1",
+            "No negative Under gaps with line difference -1.",
+        )
         _gap_metrics(close_df, "Close-line gap highlights")
         st.dataframe(decorate_flags(close_df), width="stretch", hide_index=True)
 
@@ -1791,10 +1966,12 @@ def main() -> None:
                 f"Admiral rows={odds_meta.get('summary', {}).get('row_count', 0)} · "
                 f"fetched={odds_meta.get('fetched_at') or '—'}"
             )
-            x2_meta = load_1x2online_lines()
+            roto_meta = load_rotowire_lines()
+            roto_sum = roto_meta.get("summary") or {}
             st.caption(
-                f"1x2online rows={x2_meta.get('summary', {}).get('row_count', 0)} · "
-                f"fetched={x2_meta.get('fetched_at') or '—'}"
+                f"Rotowire Points rows={roto_sum.get('row_count', 0)} · "
+                f"day={roto_meta.get('slate_day') or '—'} · "
+                f"fetched={roto_meta.get('fetched_at') or '—'}"
             )
             bah_meta = load_betathome_lines()
             bah_dropped = int((bah_meta.get("summary") or {}).get("dropped_finished") or 0)
@@ -1804,124 +1981,26 @@ def main() -> None:
                 f"fetched={bah_meta.get('fetched_at') or '—'}"
                 f"{bah_note}"
             )
-            scrape_ok, scrape_reason = playwright_ready()
-            x2_ok, x2_reason = onex2_playwright_ready()
-            bah_ok, bah_reason = betathome_playwright_ready()
-            if is_streamlit_cloud() or not scrape_ok:
-                st.caption(scrape_reason or "Scrapes are local-only.")
-            else:
-                if st.button(
-                    "Refresh AdmiralBet lines",
-                    key="market_cut_refresh_admiral",
-                    help="Local Playwright scrape of Evroliga player O/U.",
-                ):
-                    with st.spinner("Scraping AdmiralBet…"):
-                        try:
-                            result = fetch_euroleague_player_totals(wait_ms=12000)
-                            if result.get("error"):
-                                st.warning(result["error"])
-                            else:
-                                st.success(
-                                    f"Admiral saved {result.get('summary', {}).get('row_count', 0)} lines."
-                                )
-                                st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            st.error(f"Admiral refresh failed: {exc}")
-                if x2_ok and st.button(
-                    "Refresh 1x2online (Poeni igraca)",
-                    key="market_cut_refresh_1x2",
-                    help="Clicks Selektuj sve, then scrapes Broj poena UP-/G/UP+.",
-                ):
-                    with st.spinner("Scraping 1x2online (Selektuj sve → Broj poena)…"):
-                        try:
-                            result = fetch_1x2online_points(wait_ms=20000)
-                            if result.get("error"):
-                                st.warning(result["error"])
-                                ui_log(f"1x2online refresh: {result}", "error")
-                            else:
-                                st.success(
-                                    f"1x2online saved {result.get('summary', {}).get('row_count', 0)} lines."
-                                )
-                                ui_log(f"1x2online refresh: {result.get('summary')}")
-                                st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            ui_log(
-                                f"1x2online refresh failed: {exc}\n{traceback.format_exc()}",
-                                "error",
-                            )
-                            st.error(f"1x2online refresh failed: {exc}")
-                elif not x2_ok:
-                    st.caption(x2_reason)
-                if bah_ok and st.button(
-                    "Refresh Bet-at-home (Players)",
-                    key="market_cut_refresh_betathome",
-                    help="sports2 Euroleague → each event Players tab (PTS/AST/REB O/U).",
-                ):
-                    with st.spinner("Scraping Bet-at-home Players markets…"):
-                        try:
-                            result = fetch_betathome_points(wait_ms=12000)
-                            if result.get("error"):
-                                st.warning(result["error"])
-                                ui_log(f"Bet-at-home refresh: {result}", "error")
-                            else:
-                                st.success(
-                                    f"Bet-at-home saved "
-                                    f"{result.get('summary', {}).get('row_count', 0)} lines "
-                                    f"({result.get('summary', {}).get('points', 0)} Points)."
-                                )
-                                ui_log(f"Bet-at-home refresh: {result.get('summary')}")
-                                st.rerun()
-                        except Exception as exc:  # noqa: BLE001
-                            ui_log(
-                                f"Bet-at-home refresh failed: {exc}\n{traceback.format_exc()}",
-                                "error",
-                            )
-                            st.error(f"Bet-at-home refresh failed: {exc}")
-                elif not bah_ok:
-                    st.caption(bah_reason)
             _sidebar_oddspapi_refresh(
                 button_key="market_cut_refresh_oddspapi",
                 show_book_picker=True,
             )
-            b365_ok, b365_reason = bet365_rapid_ready()
-            b365_meta = load_bet365_rapid_meta()
-            st.caption(
-                f"Bet365 RapidAPI players="
-                f"{(b365_meta.get('summary') or {}).get('players', 0)} · "
-                f"fetched={b365_meta.get('fetched_at') or '—'}"
-            )
             if is_streamlit_cloud():
-                st.caption("Bet365 RapidAPI refresh is local-only.")
-            elif not b365_ok:
-                st.caption(b365_reason)
+                st.caption("Scrapes are local-only. Cloud reads the saved snapshots.")
             elif st.button(
-                "Refresh Bet365 (RapidAPI backup)",
-                key="market_cut_refresh_bet365_rapid",
-                help=(
-                    "Uses the same RapidAPI key against bet36528.p.rapidapi.com "
-                    "when OddsPapi quota is exhausted. Writes bet365_points_board.json."
-                ),
+                "Scrape all odds",
+                key="market_cut_scrape_all",
+                use_container_width=True,
+                help="AdmiralBet, Bet-at-home, and Rotowire Points.",
             ):
-                with st.spinner("Fetching Bet365 Player Points via RapidAPI…"):
-                    try:
-                        result = refresh_euroleague_bet365_points(within_days=3.0)
-                        if result.get("error"):
-                            st.warning(result["error"])
-                            ui_log(f"Bet365 RapidAPI: {result}", "error")
-                        else:
-                            summ = result.get("summary") or {}
-                            st.success(
-                                f"Bet365 RapidAPI saved {summ.get('players', 0)} players "
-                                f"across {summ.get('games', 0)} games."
-                            )
-                            ui_log(f"Bet365 RapidAPI refresh: {summ}")
-                            st.rerun()
-                    except Exception as exc:  # noqa: BLE001
-                        ui_log(
-                            f"Bet365 RapidAPI failed: {exc}\n{traceback.format_exc()}",
-                            "error",
-                        )
-                        st.error(f"Bet365 RapidAPI failed: {exc}")
+                with st.spinner("Scraping AdmiralBet, Bet-at-home, and Rotowire…"):
+                    notes, errors = _refresh_all_scrapes()
+                if notes:
+                    st.success("Scraped " + " · ".join(notes))
+                for err in errors:
+                    st.error(err)
+                if notes and not errors:
+                    st.rerun()
             board = load_props_board()
             n_games = len(board.get("games") or [])
             n_players = len(board_player_summary(board))
@@ -1974,80 +2053,6 @@ def main() -> None:
         load = st.button("Load team", type="primary", use_container_width=True)
         clear = st.button("Clear cache", use_container_width=True)
         st.toggle("Debug mode", value=False, key="debug_mode")
-        st.divider()
-        st.subheader("AdmiralBet odds")
-        odds_meta = load_admiralbet_lines()
-        st.caption(
-            f"rows={odds_meta.get('summary', {}).get('row_count', 0)} · "
-            f"fetched={odds_meta.get('fetched_at') or '—'}"
-        )
-        scrape_ok, scrape_reason = playwright_ready()
-        if is_streamlit_cloud() or not scrape_ok:
-            st.info(
-                "Cloud uses the committed `data/admiralbet_lines.json` snapshot. "
-                "Refresh odds locally (MCP or sidebar), then push that file to update the deploy."
-            )
-            if scrape_reason and not is_streamlit_cloud():
-                st.caption(scrape_reason)
-        else:
-            refresh_odds = st.button(
-                "Refresh AdmiralBet lines",
-                help="Local Playwright scrape of Evroliga player O/U (PTS/AST/REB/3PM).",
-            )
-            if refresh_odds:
-                with st.spinner("Scraping AdmiralBet Evroliga player totals…"):
-                    try:
-                        result = fetch_euroleague_player_totals(wait_ms=12000)
-                        if result.get("error"):
-                            st.warning(result["error"])
-                            ui_log(f"AdmiralBet refresh: {result.get('error')}", "error")
-                        else:
-                            ui_log(f"AdmiralBet refresh: {result.get('summary')}")
-                            st.success(f"Saved {result.get('summary', {}).get('row_count', 0)} lines.")
-                    except Exception as exc:  # noqa: BLE001
-                        ui_log(f"AdmiralBet refresh failed: {exc}\n{traceback.format_exc()}", "error")
-                        st.error(f"Refresh failed: {exc}")
-
-        st.subheader("OddsPapi props")
-        op_meta = load_oddspapi_meta()
-        st.caption(
-            f"players={op_meta.get('summary', {}).get('players', 0)} · "
-            f"fetched={op_meta.get('fetched_at') or '—'} · "
-            f"books={', '.join(op_meta.get('books') or []) or '—'}"
-        )
-        if op_meta.get("empty_props_note") and not (op_meta.get("summary") or {}).get("props_ready"):
-            st.caption(op_meta["empty_props_note"])
-        op_ok, op_reason = oddspapi_ready()
-        if is_streamlit_cloud():
-            st.caption("Refresh OddsPapi locally, then commit `data/oddspapi_*.json`.")
-        elif not op_ok:
-            st.caption(op_reason)
-        else:
-            refresh_op = st.button(
-                "Refresh OddsPapi props",
-                key="form_refresh_oddspapi",
-                help="bet365 + 1xBet + superbet.rs EuroLeague player milestones (near-term fixtures).",
-            )
-            if refresh_op:
-                with st.spinner("Fetching EuroLeague props from OddsPapi…"):
-                    try:
-                        result = refresh_euroleague_props()
-                        if result.get("error") or not result.get("ok"):
-                            st.warning(result.get("error") or "OddsPapi refresh failed")
-                            ui_log(f"OddsPapi refresh: {result}", "error")
-                        else:
-                            ui_log(f"OddsPapi refresh: {result.get('summary')}")
-                            n_pl = int((result.get("summary") or {}).get("players") or 0)
-                            if n_pl == 0 and result.get("empty_props_note"):
-                                st.info(result["empty_props_note"])
-                            else:
-                                st.success(f"Saved {n_pl} players.")
-                    except Exception as exc:  # noqa: BLE001
-                        ui_log(
-                            f"OddsPapi refresh failed: {exc}\n{traceback.format_exc()}",
-                            "error",
-                        )
-                        st.error(f"OddsPapi refresh failed: {exc}")
         if clear:
             st.cache_data.clear()
             st.session_state.pop("team_form", None)

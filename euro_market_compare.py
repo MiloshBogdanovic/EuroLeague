@@ -17,10 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from euro_admiralbet import load_admiralbet_lines
-from euro_1x2online import BOOK_SLUG as BOOK_1X2ONLINE
-from euro_1x2online import load_1x2online_lines
 from euro_betathome import BOOK_SLUG as BOOK_BETATHOME
 from euro_betathome import load_betathome_lines
+from euro_rotowire import ROTO_SLUGS, lines_for_book, load_rotowire_lines
 from euro_oddspapi import BOARD_PATH as ODDSPAPI_BOARD_PATH
 from euro_oddspapi import BOOK_1XBET, BOOK_BET365, board_books, drop_finished_games, load_oddspapi_board
 from euro_oddspapi import slate_local_date, tip_local_date
@@ -32,7 +31,13 @@ COMPARE_PATH = DATA_DIR / "market_value_compare.json"
 
 BOOK_ADMIRAL = "admiralbet"
 # Local scrape books (not OddsPapi) — same Points O/U shape for Market cut.
-SCRAPE_BOOKS = (BOOK_ADMIRAL, BOOK_1X2ONLINE, BOOK_BETATHOME)
+SCRAPE_BOOKS = (BOOK_ADMIRAL, BOOK_BETATHOME)
+# Rotowire sportsbooks from the public Points table (American prices stored as decimal).
+ROTO_BOOKS = ROTO_SLUGS
+# Scrapes + Rotowire books are line sources outside the OddsPapi board.
+EXTERNAL_BOOKS = SCRAPE_BOOKS + ROTO_BOOKS
+# Market cut no longer compares these OddsPapi / scrape books.
+MARKET_CUT_SKIP = frozenset({"22bet", "stake", "1x2online"})
 
 DEFAULT_B365_MARGIN = 0.10  # synth Under overround when primary has Over only
 DEFAULT_CLOSE_LINE_TOL = 1.0
@@ -322,10 +327,10 @@ def board_player_summary(
     """One row per input player (for the Market cut player list).
 
     When primary_book is set, only players with a real offer on that book are listed.
-    Local scrape primaries (admiralbet / 1x2online) are summarized from the scrape index.
+    Local scrape and Rotowire primaries are summarized from the line index.
     """
     board = board or load_props_board()
-    if primary_book and primary_book in SCRAPE_BOOKS:
+    if primary_book and primary_book in EXTERNAL_BOOKS:
         board_players = iter_board_players(board)
         by_name: dict[str, dict[str, Any]] = {}
         for q in _scrape_points_index(primary_book):
@@ -457,10 +462,16 @@ def _name_match_score(
 def _load_scrape_payload(book: str) -> dict[str, Any]:
     if book == BOOK_ADMIRAL:
         return load_admiralbet_lines()
-    if book == BOOK_1X2ONLINE:
-        return load_1x2online_lines()
     if book == BOOK_BETATHOME:
         return load_betathome_lines()
+    if book in ROTO_BOOKS:
+        payload = load_rotowire_lines()
+        return {
+            "lines": lines_for_book(book, payload),
+            "fetched_at": payload.get("fetched_at"),
+            "events": [],
+            "summary": payload.get("summary") or {},
+        }
     return {"lines": [], "fetched_at": None}
 
 
@@ -503,26 +514,27 @@ def available_compare_books(
     """Books for Market cut pickers.
 
     Unions the active board with OddsPapi multi-book props when that snapshot
-    exists — so Compare against still lists 1xBet / Superbet / 22bet / Stake
-    even if the active board is Bet365-only (RapidAPI backup / screenshots).
+    exists — so Compare against still lists 1xBet / Superbet even if the active
+    board is Bet365-only (RapidAPI backup / screenshots). Stake, 22bet, and
+    1x2online are left out of Market cut.
     """
     board = board or load_props_board()
-    books = list(_books_on_board(board))
+    books = [b for b in _books_on_board(board) if b not in MARKET_CUT_SKIP]
 
     # Supplemental OddsPapi catalog (may be stale vs active bet365 board)
     if board.get("source") != "oddspapi":
         op = load_oddspapi_board()
         if _board_player_count(op) > 0:
             for b in _books_on_board(op):
-                if b not in books:
+                if b not in books and b not in MARKET_CUT_SKIP:
                     books.append(b)
 
     want_scrapes = include_admiral if include_scrapes is None else include_scrapes
     if want_scrapes:
-        for slug in SCRAPE_BOOKS:
+        for slug in EXTERNAL_BOOKS:
             if _scrape_has_points(slug) and slug not in books:
                 books.append(slug)
-    return books
+    return [b for b in books if b not in MARKET_CUT_SKIP]
 
 
 def _match_player_on_board(
@@ -552,7 +564,7 @@ def _quotes_for_book_any_board(
     direct = _quotes_for_book_on_player(player, book)
     if direct:
         return direct
-    if not supplemental_board or book in SCRAPE_BOOKS:
+    if not supplemental_board or book in EXTERNAL_BOOKS:
         return []
     matched = _match_player_on_board(
         supplemental_board,
@@ -682,6 +694,7 @@ def _scrape_points_index(book: str) -> list[dict[str, Any]]:
                 "over": float(r["over_odds"]) if r.get("over_odds") is not None else None,
                 "under": float(r["under_odds"]) if r.get("under_odds") is not None else None,
                 "has_real_under": r.get("under_odds") is not None,
+                "margin": r.get("margin"),
                 "fetched_at": payload.get("fetched_at"),
             }
         )
@@ -796,14 +809,14 @@ def build_comparison(
         others = [b for b in all_books if b != primary]
 
     scrape_needed = {
-        b for b in [primary, *others] if b in SCRAPE_BOOKS
+        b for b in [primary, *others] if b in EXTERNAL_BOOKS
     }
     scrape_indexes: dict[str, list[dict[str, Any]]] = {
         b: _scrape_points_index(b) for b in scrape_needed
     }
     adm_meta = load_admiralbet_lines() if BOOK_ADMIRAL in scrape_needed else {}
-    x2_meta = load_1x2online_lines() if BOOK_1X2ONLINE in scrape_needed else {}
     bah_meta = load_betathome_lines() if BOOK_BETATHOME in scrape_needed else {}
+    roto_meta = load_rotowire_lines() if any(b in ROTO_BOOKS for b in scrape_needed) else {}
 
     rows: list[dict[str, Any]] = []
     games = board.get("games") or []
@@ -855,8 +868,8 @@ def build_comparison(
         else:
             flag = ""
 
-        scrape_side = primary if primary in SCRAPE_BOOKS else (
-            other if other in SCRAPE_BOOKS else None
+        scrape_side = primary if primary in EXTERNAL_BOOKS else (
+            other if other in EXTERNAL_BOOKS else None
         )
         rows.append(
             {
@@ -884,6 +897,8 @@ def build_comparison(
                 "under_gap": under_gap,
                 "flag": flag,
                 "margin": margin,
+                "primary_margin": pq.get("margin"),
+                "other_margin": oq.get("margin"),
                 "adm_team": (pq.get("team") if primary == scrape_side else oq.get("team"))
                 if scrape_side
                 else None,
@@ -907,8 +922,8 @@ def build_comparison(
     def _match_board_player(name: str, hint: str | None):
         return _match_player_on_board(board, name, hint)
 
-    if primary in SCRAPE_BOOKS:
-        # Anchor on local scrape; match each line to OddsPapi / other scrapes.
+    if primary in EXTERNAL_BOOKS:
+        # Anchor on a local scrape or Rotowire book; match each line to the others.
         for aq in scrape_indexes.get(primary) or []:
             name = aq.get("player") or ""
             hint = aq.get("team")
@@ -923,13 +938,14 @@ def build_comparison(
                 "over": aq.get("over"),
                 "under": aq.get("under"),
                 "has_real_under": aq.get("has_real_under"),
+                "margin": aq.get("margin"),
                 "team": aq.get("team"),
                 "player": aq.get("player"),
             }
             for other in others:
                 if other == primary:
                     continue
-                if other in SCRAPE_BOOKS:
+                if other in EXTERNAL_BOOKS:
                     oq, tier = _best_scrape_quote(
                         name,
                         float(pq["line"]),
@@ -979,7 +995,7 @@ def build_comparison(
 
             other_quote_maps: dict[str, list[dict[str, Any]]] = {}
             for b in others:
-                if b in SCRAPE_BOOKS:
+                if b in EXTERNAL_BOOKS:
                     continue
                 other_quote_maps[b] = _quotes_for_book_any_board(
                     p, b, supplemental_board=supplemental
@@ -987,7 +1003,7 @@ def build_comparison(
 
             for pq in primary_quotes:
                 for other in others:
-                    if other in SCRAPE_BOOKS:
+                    if other in EXTERNAL_BOOKS:
                         oq, tier = _best_scrape_quote(
                             name,
                             float(pq["line"]),
@@ -1048,8 +1064,8 @@ def build_comparison(
         "bet365_board_mtime": board_mtime,
         "board_path": str(board_path) if board_path else None,
         "admiral_fetched_at": adm_meta.get("fetched_at"),
-        "1x2online_fetched_at": x2_meta.get("fetched_at"),
         "betathome_fetched_at": bah_meta.get("fetched_at"),
+        "rotowire_fetched_at": roto_meta.get("fetched_at"),
         "betathome_open_points": int(
             ((bah_meta or load_betathome_lines()).get("summary") or {}).get("points") or 0
         ),
@@ -1151,8 +1167,8 @@ def comparison_cache_is_fresh(
     adm = load_admiralbet_lines()
     if (payload.get("admiral_fetched_at") or None) != (adm.get("fetched_at") or None):
         return False
-    x2 = load_1x2online_lines()
-    if (payload.get("1x2online_fetched_at") or None) != (x2.get("fetched_at") or None):
+    roto = load_rotowire_lines()
+    if (payload.get("rotowire_fetched_at") or None) != (roto.get("fetched_at") or None):
         return False
     bah = load_betathome_lines()
     if (payload.get("betathome_fetched_at") or None) != (bah.get("fetched_at") or None):
@@ -1246,6 +1262,8 @@ def comparison_table_df(
         "primary_under_used",
         "other_under",
         "under_gap",
+        "primary_margin",
+        "other_margin",
         "primary_under_real",
         "other_under_real",
         "adm_team",
@@ -1267,6 +1285,9 @@ def comparison_table_df(
             "under_gap",
         ):
             out[c] = pd.to_numeric(out[c], errors="coerce").round(3)
+    for c in ("primary_margin", "other_margin"):
+        if c in out.columns:
+            out[c] = pd.to_numeric(out[c], errors="coerce").round(4)
     out = out.rename(columns=rename)
     gap_col = f"over_gap ({primary}-other)"
     if gap_col in out.columns:
@@ -1369,7 +1390,7 @@ def _book_quote_rows(
 ) -> list[dict[str, Any]]:
     """Flatten Points Over/Under quotes for one book (board or local scrape)."""
     rows: list[dict[str, Any]] = []
-    if book in SCRAPE_BOOKS:
+    if book in EXTERNAL_BOOKS:
         board_players = iter_board_players(board)
         for q in _scrape_points_index(book):
             name = q.get("player") or ""

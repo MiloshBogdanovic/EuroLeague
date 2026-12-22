@@ -59,14 +59,14 @@ Boxscore / metadata caches live under [`data/`](data/) (especially `player_game_
 
 ## Local odds → Streamlit Cloud (no API/scrape on the server)
 
-**Rule:** RapidAPI (OddsPapi) and Playwright scrapes (AdmiralBet, 1x2online, Bet-at-home) run **only on your PC**.  
+**Rule:** RapidAPI (OddsPapi), Playwright scrapes (AdmiralBet, Bet-at-home), and the Rotowire Points fetch run **only on your PC**.  
 Cloud only **reads** committed JSON under `data/`.
 
 | File | Source | Needed on Cloud? |
 |------|--------|------------------|
 | `data/oddspapi_points_board.json` | OddsPapi refresh | Yes (Market cut / API Fetch) |
 | `data/admiralbet_lines.json` | AdmiralBet scrape | Yes (compare) |
-| `data/1x2online_lines.json` | 1x2online scrape | Yes (compare) |
+| `data/rotowire_lines.json` | Rotowire Points table (decimal odds) | Yes (compare) |
 | `data/betathome_lines.json` | Bet-at-home scrape | Yes (compare) |
 | `data/bet365_points_board.json` | Legacy screenshot | Optional fallback |
 | `data/oddspapi_*.json` caches | Local quota caches | No (gitignored) |
@@ -77,7 +77,7 @@ Cloud only **reads** committed JSON under `data/`.
 ```powershell
 # 1) Refresh locally (sidebar buttons, or):
 python euro_oddspapi.py --refresh
-python euro_1x2online.py
+python euro_rotowire.py
 python euro_betathome.py
 # AdmiralBet: use app sidebar "Refresh AdmiralBet lines"
 

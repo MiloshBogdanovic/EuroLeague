@@ -53,7 +53,7 @@ BOOK_MOZZART_CANDIDATES = (
     "mozzart.rs",
 )
 
-DEFAULT_BOOKS = (BOOK_BET365, BOOK_1XBET, BOOK_SUPERBET, BOOK_22BET, BOOK_STAKE)
+DEFAULT_BOOKS = (BOOK_BET365, BOOK_1XBET, BOOK_SUPERBET)
 # Books that often post real Under on playertotals-points (not synth).
 UNDER_CAPABLE_BOOKS = (BOOK_1XBET, BOOK_SUPERBET, BOOK_22BET, BOOK_STAKE)
 # UI picker: slug → (label, short note). Defaults = DEFAULT_BOOKS; extras are opt-in.
@@ -64,8 +64,16 @@ BOOK_CATALOG: dict[str, dict[str, str]] = {
     BOOK_22BET: {"label": "22bet", "note": "O/U half-lines · Under"},
     BOOK_STAKE: {"label": "Stake", "note": "Milestones + O/U · Under"},
     "admiralbet": {"label": "AdmiralBet", "note": "Local scrape · Over + Under"},
-    "1x2online": {"label": "1x2online", "note": "Local scrape · Poeni igraca O/U"},
     "betathome": {"label": "Bet-at-home", "note": "Local scrape · Players O/U"},
+    "roto_betr": {"label": "Betr", "note": "Rotowire Points · decimal odds"},
+    "roto_draftkings": {"label": "DraftKings", "note": "Rotowire Points · decimal odds"},
+    "roto_fanduel": {"label": "FanDuel", "note": "Rotowire Points · decimal odds"},
+    "roto_mgm": {"label": "BetMGM", "note": "Rotowire Points · decimal odds"},
+    "roto_betrivers": {"label": "BetRivers", "note": "Rotowire Points · decimal odds"},
+    "roto_caesars": {"label": "Caesars", "note": "Rotowire Points · decimal odds"},
+    "roto_hardrock": {"label": "Hard Rock", "note": "Rotowire Points · decimal odds"},
+    "roto_thescore": {"label": "theScore", "note": "Rotowire Points · decimal odds"},
+    "roto_circasports": {"label": "Circa Sports", "note": "Rotowire Points · decimal odds"},
     "pinnacle": {"label": "Pinnacle", "note": "Often empty on EuroLeague"},
     "unibet": {"label": "Unibet", "note": "Often empty on EuroLeague"},
     "williamhill": {"label": "William Hill", "note": "Often empty on EuroLeague"},
@@ -88,12 +96,15 @@ def book_note(slug: str) -> str:
 
 
 def selectable_book_slugs() -> list[str]:
-    """Stable order: defaults first, then catalog extras."""
+    """OddsPapi books only. Scrapes and Rotowire are refreshed outside this picker."""
+    skip = {"admiralbet", "betathome", "1x2online"}
     out: list[str] = []
     for s in DEFAULT_BOOKS:
         if s not in out:
             out.append(s)
     for s in BOOK_CATALOG:
+        if s in skip or str(s).startswith("roto_"):
+            continue
         if s not in out:
             out.append(s)
     return out

@@ -66,6 +66,6 @@ data/oddspapi_superbet*.json
 # --- Cloud odds snapshots (TRACK these; refresh locally then commit/push) ---
 # data/oddspapi_points_board.json
 # data/admiralbet_lines.json
-# data/1x2online_lines.json
+# data/rotowire_lines.json
 # data/betathome_lines.json
 # data/bet365_points_board.json  (legacy screenshot fallback)
